@@ -3,20 +3,20 @@ backend.py  (Azraf: frontend)
 
 The screens (main.py) talk to the rest of the system only through this file.
 
-Connected modules:
-    wallet/     (Naima)   Wallet, Transaction and the validation rules
-    crypto/     (Majeed)  get_signer(): generate_keypair(), sign(), verify()
+Connected modules (latest team code):
+    wallet/     (Naima)   Wallet holds the keys and signs, Transaction has the
+                          canonical serialize(), process_transaction() checks
+                          identity, amount, balance, nonce, public key and signature
+    crypto/     (Majeed)  get_signer(), used by the wallet (and for the verify
+                          timing shown on screen)
     chain/      (Nikita)  Blockchain and BlockchainStorage (SQLite)
     data/       (Orin)    benchmark_results.csv for the Performance page
 
-If a module cannot be loaded (for example the ML-DSA library is not installed),
-that part falls back to a placeholder and the result message says so.
+Wallets currently support ECDSA only. ML-DSA-44 shows as "not available yet"
+until Naima and Majeed add ML-DSA wallet support.
 """
 
 import csv
-import hashlib
-import json
-import os
 import statistics
 import sys
 import tempfile
@@ -29,60 +29,40 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from wallet.wallet import Wallet                                  # Naima
-from wallet.transaction import Transaction                        # Naima
-from wallet.validation import process_transaction                 # Naima
-from chain.blockchain import Blockchain                           # Nikita
-from chain.storage import BlockchainStorage                       # Nikita
-from chain.hashing import calculate_block_hash                    # Nikita
-
 try:
-    from crypto.signer import get_signer                          # Majeed
-except Exception as error:                                        # e.g. liboqs missing
-    get_signer = None
-    _SIGNER_IMPORT_ERROR = str(error)
-else:
-    _SIGNER_IMPORT_ERROR = ""
+    from wallet.wallet import Wallet                                  # Naima
+    from wallet.transaction import Transaction                        # Naima
+    from wallet.validation import process_transaction                 # Naima
+    from crypto.signer import get_signer                              # Majeed
+    from chain.blockchain import Blockchain                           # Nikita
+    from chain.storage import BlockchainStorage                       # Nikita
+    from chain.hashing import calculate_block_hash                    # Nikita
+except ImportError as error:
+    raise ImportError(
+        "A project library is missing. In the terminal run: "
+        "python -m pip install -r requirements.txt   "
+        f"(details: {error})"
+    ) from error
 
 ALGORITHMS = ["ECDSA", "ML-DSA-44"]
 
-# Reference sizes from the proposal. Only used if the real signer is unavailable.
-SIZES = {
-    "ECDSA": {"public_key": 33, "signature": 71},
-    "ML-DSA-44": {"public_key": 1312, "signature": 2420},
-}
+PENDING_KEY = "pending (not supported by wallets yet)"
 
 BENCHMARK_FILE = ROOT / "data" / "benchmark_results.csv"
 
-_signer_cache = {}
 
-
-# ---------------------------------------------------------------- signing
-def _get_signer(algorithm: str):
-    """Return Majeed's signer for this algorithm, or None if it cannot be loaded."""
-    if algorithm in _signer_cache:
-        return _signer_cache[algorithm]
-    signer = None
-    if get_signer is not None:
-        try:
-            signer = get_signer(algorithm)
-        except Exception:
-            signer = None
-    _signer_cache[algorithm] = signer
-    return signer
+# ---------------------------------------------------------------- helpers
+def supported_algorithms() -> list:
+    """Algorithms the wallets can use right now (taken from a throwaway wallet)."""
+    return list(Wallet("_probe", 0).keys)
 
 
 def signing_status() -> dict:
-    """Which algorithms use the real signer? Useful for a quick check."""
-    return {a: _get_signer(a) is not None for a in ALGORITHMS}
+    """True for each algorithm the wallets can really sign with. Handy for a quick check."""
+    supported = supported_algorithms()
+    return {a: a in supported for a in ALGORITHMS}
 
 
-def _placeholder_signature(message: bytes, size: int) -> bytes:
-    digest = hashlib.sha256(message).digest()
-    return (digest * (size // len(digest) + 1))[:size]
-
-
-# ---------------------------------------------------------------- helpers
 def _block_to_dict(block) -> dict:
     """Nikita's Block -> a plain dict. The timestamp becomes a number for the screens."""
     data = block.to_dict()
@@ -118,24 +98,18 @@ def create_wallet(state: dict, name: str, balance: int = 1000) -> dict:
     if name in state["wallets"]:
         return {"ok": False, "message": f"A wallet called {name} already exists."}
 
-    public_keys = {}
-    private_keys = {}
-    for algorithm in ALGORITHMS:
-        signer = _get_signer(algorithm)
-        if signer is not None:
-            public_key, private_key = signer.generate_keypair()
-        else:  # placeholder keys
-            public_key = os.urandom(SIZES[algorithm]["public_key"])
-            private_key = os.urandom(32)
-        public_keys[algorithm] = public_key.hex()
-        private_keys[algorithm] = private_key
+    # Naima's wallet generates and keeps its own keys (key management lives there).
+    wallet = Wallet(name, balance)
+    public_keys = {
+        a: wallet.keys[a]["public_key"].hex() if a in wallet.keys else PENDING_KEY
+        for a in ALGORITHMS
+    }
 
     state["wallets"][name] = {
         "name": name,
         "balance": balance,
-        "public_keys": public_keys,       # hex text, shown on screen
-        "private_keys": private_keys,     # bytes, never shown
-        "obj": Wallet(name, balance),     # Naima's wallet (balance and nonce live here)
+        "public_keys": public_keys,   # hex text, shown on screen
+        "obj": wallet,                # balance, nonce and keys live here
     }
     return {"ok": True, "message": f"Wallet {name} created with {balance} credits."}
 
@@ -147,7 +121,7 @@ def create_sample_wallets(state: dict) -> None:
 
 
 # ------------------------------------------------------------ transactions
-def send_transaction(state: dict, sender: str, receiver: str, amount: float, algorithm: str) -> dict:
+def send_transaction(state: dict, sender: str, receiver: str, amount: int, algorithm: str) -> dict:
     def reject(reason: str) -> dict:
         state["rejected"] += 1
         return {"ok": False, "message": reason}
@@ -163,7 +137,19 @@ def send_transaction(state: dict, sender: str, receiver: str, amount: float, alg
     sender_wallet = sender_entry["obj"]
     receiver_wallet = receiver_entry["obj"]
 
-    # Naima's Transaction object. The nonce is the sender's next number.
+    # Not a rejection: the wallet simply cannot use this algorithm yet.
+    if algorithm not in sender_wallet.keys:
+        available = ", ".join(sender_wallet.keys)
+        return {
+            "ok": False,
+            "message": (
+                f"{algorithm} is not available yet. The wallets currently support "
+                f"{available} only, and ML-DSA wallet support is still in progress."
+            ),
+        }
+
+    # Naima's Transaction. The nonce is the sender's next number. The wallet fills in
+    # the public key and the signature when it signs.
     tx_obj = Transaction(
         sender=sender,
         receiver=receiver,
@@ -171,54 +157,49 @@ def send_transaction(state: dict, sender: str, receiver: str, amount: float, alg
         nonce=sender_wallet.nonce + 1,
         timestamp=time.time(),
         algorithm=algorithm,
-        public_key=sender_entry["public_keys"][algorithm],
-        signature=None,
+        public_key="",
+        signature="",
     )
 
-    # The signed message: every field except the signature itself.
-    message = json.dumps(
-        {k: v for k, v in vars(tx_obj).items() if k != "signature"}, sort_keys=True
-    ).encode("utf-8")
-
-    public_key = bytes.fromhex(sender_entry["public_keys"][algorithm])
-    private_key = sender_entry["private_keys"][algorithm]
-    signer = _get_signer(algorithm)
-
-    # Majeed's signing and verification, timed.
+    # Sign with the wallet's own key (signs tx_obj.serialize(), the team's agreed format).
     t0 = time.perf_counter()
-    if signer is not None:
-        signature = signer.sign(private_key, message)
-    else:
-        signature = _placeholder_signature(message, SIZES[algorithm]["signature"])
+    try:
+        sender_wallet.sign_transaction(tx_obj)
+    except ValueError as error:
+        return reject(str(error))
     sign_ms = (time.perf_counter() - t0) * 1000
 
+    # Verification time for the screen. The official check happens again inside
+    # process_transaction() below.
+    public_key = bytes.fromhex(tx_obj.public_key)
+    signature = bytes.fromhex(tx_obj.signature)
+    signer = get_signer(algorithm)
     t0 = time.perf_counter()
-    if signer is not None:
-        signature_ok = bool(signer.verify(public_key, message, signature))
-    else:
-        signature_ok = len(signature) == SIZES[algorithm]["signature"]
+    signer.verify(public_key, tx_obj.serialize(), signature)
     verify_ms = (time.perf_counter() - t0) * 1000
 
-    if not signature_ok:
-        return reject("Signature verification failed.")
-    tx_obj.signature = signature.hex()
-
-    # Naima's rules: amount, balance and nonce. On success she also moves the credits.
+    # Naima's rules: identity, amount, balance, nonce, key ownership and signature.
+    # On success she also moves the credits and updates the nonce.
+    before = (sender_wallet.balance, sender_wallet.nonce, receiver_wallet.balance)
     ok, reason = process_transaction(sender_wallet, receiver_wallet, tx_obj)
     if not ok:
         return reject(reason)
 
+    # Nikita's chain: add a block and save it to SQLite. If saving fails, undo the
+    # transfer so balances and the chain never disagree.
+    tx = dict(vars(tx_obj))
+    try:
+        block = state["blockchain"].add_block([tx])
+    except Exception as error:
+        sender_wallet.balance, sender_wallet.nonce, receiver_wallet.balance = before
+        return reject(f"The block could not be saved, so the transaction was undone ({error}).")
+
     _sync(sender_entry)
     _sync(receiver_entry)
 
-    # Nikita's chain: add a block and save it to SQLite.
-    tx = dict(vars(tx_obj))
-    block = state["blockchain"].add_block([tx])
-
-    note = "" if signer is not None else f" (placeholder signature: real {algorithm} signer not available)"
     return {
         "ok": True,
-        "message": f"Transaction accepted and added to block #{block.index}.{note}",
+        "message": f"Transaction accepted and added to block #{block.index}.",
         "transaction": tx,
         "block": _block_to_dict(block),
         "sign_ms": sign_ms,
