@@ -1,3 +1,4 @@
+
 from crypto.signer import get_signer
 
 
@@ -7,36 +8,37 @@ class Wallet:
         self.balance = balance
         self.nonce = 0
 
-        # Generate ECDSA keys for this wallet
-        signer = get_signer("ECDSA")
-        public_key, private_key = signer.generate_keypair()
+        # Generate keys for both supported algorithms
+        self.keys = {}
 
-        self.keys = {
-            "ECDSA": {
+        for algorithm in ("ECDSA", "ML-DSA-44"):
+            signer = get_signer(algorithm)
+            public_key, private_key = signer.generate_keypair()
+
+            self.keys[algorithm] = {
                 "public_key": public_key,
                 "private_key": private_key
             }
-        }
 
     def sign_transaction(self, transaction):
-        """Sign a transaction using this wallet's private key."""
+        """Sign a transaction using the selected algorithm."""
 
         if transaction.sender != self.wallet_id:
-            raise ValueError("Cannot sign a transaction for another wallet.")
+            raise ValueError(
+                "Cannot sign a transaction for another wallet."
+            )
 
-        if transaction.algorithm != "ECDSA":
-            raise ValueError("This wallet currently supports ECDSA only.")
+        try:
+            signer = get_signer(transaction.algorithm)
+            keys = self.keys[transaction.algorithm]
+        except (ValueError, RuntimeError, KeyError):
+            raise ValueError("Unsupported signature algorithm.")
 
-        signer = get_signer("ECDSA")
-        keys = self.keys["ECDSA"]
-
-        # Sign the canonical transaction data
         signature = signer.sign(
             keys["private_key"],
             transaction.serialize()
         )
 
-        # Attach the public key and signature
         transaction.public_key = keys["public_key"].hex()
         transaction.signature = signature.hex()
 

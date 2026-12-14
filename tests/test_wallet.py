@@ -130,3 +130,81 @@ def test_replay_attack_is_rejected():
     assert alice.balance == 70
     assert bob.balance == 80
     assert alice.nonce == 1
+
+
+def test_valid_ml_dsa_transaction():
+    alice = Wallet("Alice", 100)
+    bob = Wallet("Bob", 50)
+
+    transaction = Transaction(
+        sender="Alice",
+        receiver="Bob",
+        amount=30,
+        nonce=1,
+        timestamp="2026-11-24",
+        algorithm="ML-DSA-44",
+        public_key="",
+        signature=""
+    )
+
+    alice.sign_transaction(transaction)
+
+    success, message = process_transaction(alice, bob, transaction)
+
+    assert success is True
+    assert alice.balance == 70
+    assert bob.balance == 80
+    assert alice.nonce == 1
+
+
+def test_tampered_ml_dsa_transaction_is_rejected():
+    alice = Wallet("Alice", 100)
+    bob = Wallet("Bob", 50)
+
+    transaction = Transaction(
+        sender="Alice",
+        receiver="Bob",
+        amount=30,
+        nonce=1,
+        timestamp="2026-11-24",
+        algorithm="ML-DSA-44",
+        public_key="",
+        signature=""
+    )
+
+    alice.sign_transaction(transaction)
+    transaction.amount = 60
+
+    success, message = process_transaction(alice, bob, transaction)
+
+    assert success is False
+    assert message == "Signature verification failed."
+    assert alice.balance == 100
+    assert bob.balance == 50
+
+
+def test_wrong_ml_dsa_public_key_is_rejected():
+    alice = Wallet("Alice", 100)
+    bob = Wallet("Bob", 50)
+
+    transaction = Transaction(
+        sender="Alice",
+        receiver="Bob",
+        amount=30,
+        nonce=1,
+        timestamp="2026-11-24",
+        algorithm="ML-DSA-44",
+        public_key="",
+        signature=""
+    )
+
+    alice.sign_transaction(transaction)
+
+    transaction.public_key = bob.keys["ML-DSA-44"]["public_key"].hex()
+
+    success, message = process_transaction(alice, bob, transaction)
+
+    assert success is False
+    assert message == "Public key does not belong to the sender."
+    assert alice.balance == 100
+    assert bob.balance == 50
