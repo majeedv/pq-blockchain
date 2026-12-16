@@ -8,3 +8,11 @@ venv/
 # Local liboqs build files
 /liboqs/
 /liboqs-install/
+
+data/bitcoin_transactions_10k.csv
+data/bitcoin_transactions.csv
+
+# Generated benchmark outputs - keep final repeated results
+data/bitcoin_benchmark_results.csv
+data/bitcoin_benchmark_results_original.csv
+data/storage_growth_results.csv
