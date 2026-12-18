@@ -12,17 +12,21 @@ Connected modules (latest team code):
     chain/      (Nikita)  Blockchain and BlockchainStorage (SQLite)
     data/       (Orin)    benchmark_results.csv for the Performance page
 
-Wallets currently support ECDSA only. ML-DSA-44 shows as "not available yet"
-until Naima and Majeed add ML-DSA wallet support.
+Wallets can be created with ECDSA or ML-DSA-44. ML-DSA-44 uses native liboqs
+when available, otherwise the clearly labelled mock implementation in signer.py.
 """
 
 import csv
+import json
 import statistics
 import sys
 import tempfile
 import time
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
+
+import pandas as pd
 
 # Make the repository root importable, so we can use the wallet, crypto and chain folders.
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,10 +37,17 @@ try:
     from wallet.wallet import Wallet                                  # Naima
     from wallet.transaction import Transaction                        # Naima
     from wallet.validation import process_transaction                 # Naima
-    from crypto.signer import get_signer                              # Majeed
+    from crypto.signer import get_signer, mldsa_mode                  # Majeed
     from chain.blockchain import Blockchain                           # Nikita
     from chain.storage import BlockchainStorage                       # Nikita
     from chain.hashing import calculate_block_hash                    # Nikita
+    from benchmark.bitcoin_replay import (                            # Bitcoin dataset benchmark
+        benchmark_bitcoin_dataset as run_bitcoin_dataset_benchmark,
+        build_per_block_comparison as make_per_block_comparison,
+        build_workload_summary_report as make_workload_summary_report,
+        transaction_size_overhead,
+        validate_bitcoin_dataset,
+    )
 except ImportError as error:
     raise ImportError(
         "A project library is missing. In the terminal run: "
@@ -49,6 +60,7 @@ ALGORITHMS = ["ECDSA", "ML-DSA-44"]
 PENDING_KEY = "pending (not supported by wallets yet)"
 
 BENCHMARK_FILE = ROOT / "data" / "benchmark_results.csv"
+BITCOIN_DATASET_PATH = "data/bitcoin_transactions_10k.csv"
 
 
 # ---------------------------------------------------------------- helpers
@@ -61,6 +73,100 @@ def signing_status() -> dict:
     """True for each algorithm the wallets can really sign with. Handy for a quick check."""
     supported = supported_algorithms()
     return {a: a in supported for a in ALGORITHMS}
+
+
+def mldsa_signing_mode() -> str:
+    """Describe whether ML-DSA transactions use native liboqs or a mock."""
+    return mldsa_mode()
+
+
+@lru_cache(maxsize=8)
+def _read_bitcoin_dataset_cached(path: str, modified_ns: int, file_size: int) -> pd.DataFrame:
+    del modified_ns, file_size  # These values are cache keys for freshness.
+    try:
+        dataset = pd.read_csv(path)
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as error:
+        raise ValueError(f"Could not parse Bitcoin transaction CSV at {path}: {error}") from error
+    return validate_bitcoin_dataset(dataset, path)
+
+
+def _resolve_bitcoin_dataset_path(path: str | Path) -> Path:
+    dataset_path = Path(path).expanduser()
+    if not dataset_path.is_absolute():
+        dataset_path = ROOT / dataset_path
+    return dataset_path.resolve()
+
+
+def load_bitcoin_dataset(
+    path: str | Path = BITCOIN_DATASET_PATH,
+) -> pd.DataFrame:
+    """Load and cache the validated Bitcoin transaction dataset from disk."""
+    dataset_path = _resolve_bitcoin_dataset_path(path)
+    try:
+        metadata = dataset_path.stat()
+    except FileNotFoundError as error:
+        raise FileNotFoundError(
+            f"Bitcoin transaction dataset not found: {dataset_path}. "
+            "Restore data/bitcoin_transactions_10k.csv or upload a valid CSV."
+        ) from error
+    except OSError as error:
+        raise OSError(f"Cannot access Bitcoin transaction dataset {dataset_path}: {error}") from error
+
+    try:
+        return _read_bitcoin_dataset_cached(
+            str(dataset_path), metadata.st_mtime_ns, metadata.st_size
+        ).copy(deep=True)
+    except OSError as error:
+        raise OSError(f"Could not read Bitcoin transaction dataset {dataset_path}: {error}") from error
+
+
+def load_uploaded_bitcoin_dataset(upload) -> pd.DataFrame:
+    """Read and validate a Streamlit upload using the same schema as the default dataset."""
+    try:
+        upload.seek(0)
+        dataset = pd.read_csv(upload)
+    except (pd.errors.EmptyDataError, pd.errors.ParserError, UnicodeDecodeError) as error:
+        raise ValueError(f"Could not parse uploaded Bitcoin transaction CSV: {error}") from error
+    except OSError as error:
+        raise ValueError(f"Could not read uploaded Bitcoin transaction CSV: {error}") from error
+    return validate_bitcoin_dataset(dataset, "Uploaded CSV")
+
+
+def benchmark_bitcoin_dataset(
+    dataset: pd.DataFrame,
+    batch_size: int | None = 100,
+    block_number: int | None = None,
+    signing_algorithm: str = "ECDSA",
+) -> dict:
+    return run_bitcoin_dataset_benchmark(
+        dataset,
+        batch_size=batch_size,
+        block_number=block_number,
+        signing_algorithm=signing_algorithm,
+    )
+
+
+def build_bitcoin_workload_summary(
+    benchmark: dict,
+    dataset_source: str,
+    batch_size: int,
+    dataset_size: int,
+    block_number: int | None,
+    signing_algorithm: str,
+) -> dict:
+    return make_workload_summary_report(
+        benchmark,
+        dataset_source=dataset_source,
+        batch_size=batch_size,
+        dataset_size=dataset_size,
+        block_number=block_number,
+        signing_algorithm=signing_algorithm,
+        mldsa_signer_mode=mldsa_signing_mode(),
+    )
+
+
+def bitcoin_per_block_comparison(blocks: pd.DataFrame) -> pd.DataFrame:
+    return make_per_block_comparison(blocks)
 
 
 def _block_to_dict(block) -> dict:
@@ -87,19 +193,26 @@ def new_state() -> dict:
         "blockchain": blockchain,
         "storage": storage,
         "chain": blockchain.chain,   # same list object, so len(state["chain"]) stays correct
+        "replayed_bitcoin_blocks": set(),
     }
 
 
 # ----------------------------------------------------------------- wallets
-def create_wallet(state: dict, name: str, balance: int = 1000) -> dict:
+def create_wallet(
+    state: dict,
+    name: str,
+    balance: int = 1000,
+    algorithm: str = "ECDSA",
+) -> dict:
     name = name.strip()
     if not name:
         return {"ok": False, "message": "Please enter a name."}
     if name in state["wallets"]:
         return {"ok": False, "message": f"A wallet called {name} already exists."}
+    if algorithm not in ALGORITHMS:
+        return {"ok": False, "message": "Choose ECDSA or ML-DSA-44."}
 
-    # Naima's wallet generates and keeps its own keys (key management lives there).
-    wallet = Wallet(name, balance)
+    wallet = Wallet(name, balance, algorithms=[algorithm])
     public_keys = {
         a: wallet.keys[a]["public_key"].hex() if a in wallet.keys else PENDING_KEY
         for a in ALGORITHMS
@@ -108,10 +221,14 @@ def create_wallet(state: dict, name: str, balance: int = 1000) -> dict:
     state["wallets"][name] = {
         "name": name,
         "balance": balance,
+        "algorithm": algorithm,
         "public_keys": public_keys,   # hex text, shown on screen
         "obj": wallet,                # balance, nonce and keys live here
     }
-    return {"ok": True, "message": f"Wallet {name} created with {balance} credits."}
+    return {
+        "ok": True,
+        "message": f"{algorithm} wallet {name} created with {balance} credits.",
+    }
 
 
 def create_sample_wallets(state: dict) -> None:
@@ -137,14 +254,14 @@ def send_transaction(state: dict, sender: str, receiver: str, amount: int, algor
     sender_wallet = sender_entry["obj"]
     receiver_wallet = receiver_entry["obj"]
 
-    # Not a rejection: the wallet simply cannot use this algorithm yet.
+    # Not a rejection: the wallet was created for a different algorithm.
     if algorithm not in sender_wallet.keys:
         available = ", ".join(sender_wallet.keys)
         return {
             "ok": False,
             "message": (
-                f"{algorithm} is not available yet. The wallets currently support "
-                f"{available} only, and ML-DSA wallet support is still in progress."
+                f"{algorithm} is not enabled for {sender}. This wallet supports "
+                f"{available}."
             ),
         }
 
@@ -214,6 +331,86 @@ def get_chain(state: dict) -> list:
     return [_block_to_dict(b) for b in state["blockchain"].chain]
 
 
+def replay_bitcoin_block(
+    state: dict,
+    dataset: pd.DataFrame,
+    block_number: int,
+    algorithm: str,
+) -> dict:
+    """Append a selected Bitcoin dataset block as signed, inspectable ledger entries."""
+    if algorithm not in ALGORITHMS:
+        raise ValueError(f"Unknown signature algorithm: {algorithm}.")
+
+    block_number = int(block_number)
+    replayed_blocks = state.setdefault("replayed_bitcoin_blocks", set())
+    if block_number in replayed_blocks:
+        raise ValueError(f"Bitcoin block {block_number} has already been replayed.")
+
+    validated = validate_bitcoin_dataset(dataset, "Bitcoin dataset")
+    source_transactions = validated[
+        validated["block_number"] == block_number
+    ].reset_index(drop=True)
+    if source_transactions.empty:
+        raise ValueError(f"No Bitcoin transactions found for block {block_number}.")
+
+    signer = get_signer(algorithm)
+    public_key, private_key = signer.generate_keypair()
+    ledger_transactions = []
+    for position, row in source_transactions.iterrows():
+        payload = {
+            "btc_tx_hash": row["btc_tx_hash"],
+            "block_number": block_number,
+            "input_count": int(row["input_count"]),
+            "output_count": int(row["output_count"]),
+            "input_value": float(row["input_value"]),
+            "output_value": float(row["output_value"]),
+            "fee": float(row["fee"]),
+            "raw_tx_bytes": int(row["raw_tx_bytes"]),
+        }
+        message = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8")
+        signature = signer.sign(private_key, message)
+        if not signer.verify(public_key, message, signature):
+            raise RuntimeError(
+                f"{algorithm} failed to verify replay transaction {row['btc_tx_hash']}."
+            )
+        ledger_transactions.append(
+            {
+                "sender": f"BTC:{row['btc_tx_hash'][:16]}",
+                "receiver": f"Bitcoin block {block_number}",
+                "amount": float(row["output_value"]),
+                "nonce": position + 1,
+                "timestamp": int(row["block_timestamp_unix"]),
+                "algorithm": algorithm,
+                "public_key": public_key.hex(),
+                "signature": signature.hex(),
+                "source": "bitcoin_dataset",
+                "btc_tx_hash": row["btc_tx_hash"],
+                "source_block_number": block_number,
+                "input_count": int(row["input_count"]),
+                "output_count": int(row["output_count"]),
+                "input_value": float(row["input_value"]),
+                "output_value": float(row["output_value"]),
+                "fee": float(row["fee"]),
+                "raw_tx_bytes": int(row["raw_tx_bytes"]),
+                "signature_count": int(row["input_count"]),
+                "estimated_signature_overhead_bytes": transaction_size_overhead(
+                    int(row["input_count"]), algorithm
+                ),
+            }
+        )
+
+    block = state["blockchain"].add_block(ledger_transactions)
+    replayed_blocks.add(block_number)
+    return {
+        "block": _block_to_dict(block),
+        "transaction_count": len(ledger_transactions),
+        "algorithm": algorithm,
+        "source_block_number": block_number,
+    }
+
+
 def verify_chain(state: dict) -> list:
     """Returns a list of problems found. An empty list means the chain is intact."""
     problems = []
@@ -263,6 +460,10 @@ def get_benchmark_results() -> list:
                 "median_ms": statistics.median(values) / 1_000_000,   # ns -> ms
                 "public_key_bytes": sizes[algorithm][0],
                 "signature_bytes": sizes[algorithm][1],
+                # Transactions store both binary values as hex strings.
+                "block_overhead_bytes": 2 * (
+                    sizes[algorithm][0] + sizes[algorithm][1]
+                ),
             }
         )
     return results

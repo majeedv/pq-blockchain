@@ -2,5 +2,6 @@ cryptography
 pandas
 scipy
 streamlit
+plotly
 pytest
-# liboqs-python is added later, once it installs (see README)
+# Optional native ML-DSA-44 support: python -m pip install liboqs-python

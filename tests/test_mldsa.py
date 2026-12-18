@@ -1,4 +1,9 @@
-import oqs
+import pytest
+
+oqs = pytest.importorskip(
+    "oqs",
+    reason="Native liboqs is optional; the app tests the simulated fallback.",
+)
 
 algorithms = ["ML-DSA-44", "ML-DSA-65", "ML-DSA-87"]
 

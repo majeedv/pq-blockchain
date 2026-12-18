@@ -1,7 +1,14 @@
 
 import unittest
+from unittest.mock import patch
 
-from crypto.signer import get_signer
+from crypto.signer import (
+    MLDSA_PUBLIC_KEY_BYTES,
+    MLDSA_SECRET_KEY_BYTES,
+    MLDSA_SIGNATURE_BYTES,
+    MLDSASigner,
+    get_signer,
+)
 
 
 class TestECDSA(unittest.TestCase):
@@ -70,6 +77,35 @@ class TestMLDSA(unittest.TestCase):
                 signature
             )
         )
+
+
+class TestSimulatedMLDSA(unittest.TestCase):
+
+    def test_fallback_has_realistic_sizes_and_round_trips(self):
+        with patch.dict("sys.modules", {"oqs": None}):
+            signer = MLDSASigner()
+
+        self.assertEqual(signer.mode, MLDSASigner.SIMULATED_MODE)
+        public, private = signer.generate_keypair()
+        message = b"Simulated transaction"
+        signature = signer.sign(private, message)
+
+        self.assertEqual(len(public), MLDSA_PUBLIC_KEY_BYTES)
+        self.assertEqual(len(private), MLDSA_SECRET_KEY_BYTES)
+        self.assertEqual(len(signature), MLDSA_SIGNATURE_BYTES)
+        self.assertTrue(signer.verify(public, message, signature))
+        self.assertFalse(signer.verify(public, message + b"!", signature))
+
+    def test_fallback_signature_is_deterministic_for_same_message(self):
+        with patch.dict("sys.modules", {"oqs": None}):
+            signer = MLDSASigner()
+
+        public, private = signer.generate_keypair()
+        first = signer.sign(private, b"same input")
+        second = signer.sign(private, b"same input")
+
+        self.assertEqual(first, second)
+        self.assertFalse(signer.verify(public[:-1], b"same input", first))
 
 
 if __name__ == "__main__":

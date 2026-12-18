@@ -3,15 +3,16 @@ from crypto.signer import get_signer
 
 
 class Wallet:
-    def __init__(self, wallet_id, balance=0):
+    def __init__(self, wallet_id, balance=0, algorithms=None):
         self.wallet_id = wallet_id
         self.balance = balance
         self.nonce = 0
 
-        # Generate keys for both supported algorithms
+        # Keep both algorithms available for existing callers unless a wallet
+        # explicitly opts into one algorithm.
         self.keys = {}
 
-        for algorithm in ("ECDSA", "ML-DSA-44"):
+        for algorithm in algorithms or ("ECDSA", "ML-DSA-44"):
             signer = get_signer(algorithm)
             public_key, private_key = signer.generate_keypair()
 
