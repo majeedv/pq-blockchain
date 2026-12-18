@@ -4,4 +4,4 @@ scipy
 streamlit
 plotly
 pytest
-# Optional native ML-DSA-44 support: python -m pip install liboqs-python
+numpy
