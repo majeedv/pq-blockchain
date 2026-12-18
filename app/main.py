@@ -12,7 +12,7 @@ import streamlit as st
 
 from app import backend
 
-st.set_page_config(page_title="PQ Blockchain Prototype", page_icon="🔐", layout="wide")
+st.set_page_config(page_title="PQ Blockchain Prototype", layout="wide")
 
 st.markdown(
     """
@@ -66,7 +66,7 @@ PAGES = [
     BITCOIN_BENCHMARK_PAGE,
 ]
 circulating_credits = sum(wallet["balance"] for wallet in state["wallets"].values())
-st.sidebar.title("🔐 PQ Blockchain")
+st.sidebar.title("PQ Blockchain")
 st.sidebar.caption("ECDSA vs ML-DSA-44 prototype")
 st.sidebar.markdown("#### Live network")
 st.sidebar.metric("Wallets", len(state["wallets"]))
