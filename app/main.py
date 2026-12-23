@@ -1,3 +1,4 @@
+cd /Users/majeed/Downloads/pq-blockchain-main-7 && cat << 'EOF' > app/main.py
 import sys
 from pathlib import Path
 
@@ -7,7 +8,7 @@ if ROOT not in sys.path:
 
 """
 Minimalist Post-Quantum Blockchain Lab (ECDSA vs. ML-DSA-44)
-Run from project root: streamlit run app/main.py
+Run from project root: python -m streamlit run app/main.py
 """
 
 import datetime
@@ -55,18 +56,15 @@ st.markdown(
         background-color: var(--bg-canvas);
     }
 
-    /* Hide default Streamlit chrome */
     #MainMenu, footer, [data-testid="stDeployButton"] {
         visibility: hidden;
     }
 
-    /* Sidebar styling */
     [data-testid="stSidebar"] {
         background-color: var(--bg-surface);
         border-right: 1px solid var(--border-subtle);
     }
 
-    /* Monospace tabular metrics */
     [data-testid="stMetric"] {
         background-color: var(--bg-surface);
         border: 1px solid var(--border-subtle);
@@ -86,13 +84,13 @@ st.markdown(
         color: var(--text-muted) !important;
     }
 
-    /* Top Header Bar */
+    /* Header Bar */
     .lab-header {
         background-color: var(--bg-surface);
         border: 1px solid var(--border-subtle);
         border-radius: 8px;
         padding: 20px 24px;
-        margin-bottom: 20px;
+        margin-bottom: 16px;
         display: flex;
         justify-content: space-between;
         align-items: center;
@@ -119,6 +117,28 @@ st.markdown(
         border: 1px solid var(--border-subtle);
         background-color: var(--bg-elevated);
         color: var(--pqc-amber);
+    }
+
+    /* Minimalist Engineering Note Callouts */
+    .eng-note {
+        background-color: #10141B;
+        border-left: 2px solid var(--ecdsa-blue);
+        border-top: 1px solid var(--border-subtle);
+        border-right: 1px solid var(--border-subtle);
+        border-bottom: 1px solid var(--border-subtle);
+        border-radius: 6px;
+        padding: 11px 14px;
+        margin: 8px 0 16px 0;
+        font-size: 0.84rem;
+        line-height: 1.5;
+        color: #C9D1D9;
+    }
+    .eng-note strong {
+        color: var(--text-primary);
+        font-weight: 600;
+    }
+    .eng-note.amber {
+        border-left-color: var(--pqc-amber);
     }
 
     /* Animated Credit Transfer Flow */
@@ -239,7 +259,7 @@ st.markdown(
         border-radius: 6px;
         padding: 10px 12px;
         margin-bottom: 8px;
-        font-size: 0.85rem;
+        font-size: 0.84rem;
     }
     .ai-msg-bot {
         background: #12151A;
@@ -250,7 +270,7 @@ st.markdown(
         border-radius: 4px;
         padding: 10px 12px;
         margin-bottom: 12px;
-        font-size: 0.85rem;
+        font-size: 0.84rem;
         line-height: 1.5;
     }
     </style>
@@ -269,9 +289,9 @@ if "booted" not in st.session_state:
             (65, "Mounting SQLite ledger & 10,050-row Bitcoin mainnet dataset..."),
             (100, "Environment ready."),
         ]:
-            time.sleep(0.18)
+            time.sleep(0.14)
             bar.progress(pct, text=msg)
-        time.sleep(0.1)
+        time.sleep(0.08)
     boot_placeholder.empty()
     st.session_state.booted = True
 
@@ -280,6 +300,8 @@ if "state" not in st.session_state:
     st.session_state.state = backend.new_state()
 if "last_result" not in st.session_state:
     st.session_state.last_result = None
+if "custom_openai_key" not in st.session_state:
+    st.session_state.custom_openai_key = ""
 if "ai_history" not in st.session_state:
     st.session_state.ai_history = [
         {
@@ -296,7 +318,21 @@ state = st.session_state.state
 circulating_credits = sum(w["balance"] for w in state["wallets"].values())
 
 
-# ----------------------------------------------------------------- Personalized Research AI Engine
+def resolve_openai_key() -> str | None:
+    if st.session_state.get("custom_openai_key", "").strip():
+        return st.session_state["custom_openai_key"].strip()
+    env_key = os.getenv("OPENAI_API_KEY")
+    if env_key:
+        return env_key.strip()
+    try:
+        secret_key = st.secrets.get("OPENAI_API_KEY")
+        if secret_key:
+            return str(secret_key).strip()
+    except Exception:
+        pass
+    return None
+
+
 def generate_research_ai_reply(prompt: str) -> str:
     """Context-aware assistant using live session metrics + optional OpenAI API."""
     q = prompt.lower().strip()
@@ -317,12 +353,7 @@ def generate_research_ai_reply(prompt: str) -> str:
     if btc_summary:
         context_snapshot += f" Latest Bitcoin replay summary: {json.dumps(btc_summary)}."
 
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        try:
-            api_key = st.secrets.get("OPENAI_API_KEY")
-        except Exception:
-            api_key = None
+    api_key = resolve_openai_key()
     if api_key:
         try:
             from openai import OpenAI
@@ -346,7 +377,6 @@ def generate_research_ai_reply(prompt: str) -> str:
         except Exception:
             pass
 
-    # Deterministic, telemetry-grounded research engine (zero API key required)
     if any(k in q for k in ["capacity", "bitcoin", "10k", "fee", "block"]):
         if btc_summary:
             cap_ec = btc_summary["block_capacity_transactions"]["ecdsa"]
@@ -363,7 +393,7 @@ def generate_research_ai_reply(prompt: str) -> str:
             "Across the full **10,050-transaction Bitcoin mainnet dataset** (`17,438` inputs), each ML-DSA-44 input adds "
             "`3,732 B` (`1,312 B` pubkey + `2,420 B` signature) compared to `105 B` for ECDSA (`33 B` + `72 B`). "
             "That **35.5× per-input expansion** cuts estimated 1 MB block capacity by **91.2%** (`1,644` down to `144 tx/block`) "
-            "and compresses fee density by **91.2%**. Open the **Bitcoin Mainnet Replay** tab to inspect specific blocks."
+            "and compresses fee density by **91.2%**."
         )
 
     if any(k in q for k in ["mann", "whitney", "latency", "speed", "microbenchmark", "fast", "p-value"]):
@@ -378,8 +408,7 @@ def generate_research_ai_reply(prompt: str) -> str:
         return (
             "In our native `liboqs` $N=1,000$ benchmarks on Apple Silicon, **ML-DSA-44 outperforms ECDSA (`secp256k1`) in CPU speed**: "
             "KeyGen is **6.7× faster** (`0.046 ms` vs `0.307 ms`), Signing is **10.7× faster** (`0.084 ms` vs `0.904 ms`), and "
-            "Verification is **7.9× faster** (`0.043 ms` vs `0.337 ms`), with Mann-Whitney U $p < 0.001$. "
-            "Run **Run statistical microbenchmark** on the *Performance & Stats* page to generate live session numbers."
+            "Verification is **7.9× faster** (`0.043 ms` vs `0.337 ms`), with Mann-Whitney U $p < 0.001$."
         )
 
     if any(k in q for k in ["ledger", "security", "reject", "tamper", "attack", "summary", "report"]):
@@ -402,9 +431,9 @@ def generate_research_ai_reply(prompt: str) -> str:
         )
 
     return (
-        f"Here is your live lab snapshot: **{wallet_count} wallets**, **{block_count} blocks** (`{ledger_kb:.2f} KB`), "
+        f"Live lab snapshot: **{wallet_count} wallets**, **{block_count} blocks** (`{ledger_kb:.2f} KB`), "
         f"and **{rejected_count} rejected transactions** running on `{backend.mldsa_signing_mode()}`. "
-        "Try asking about **Bitcoin block capacity**, **Mann-Whitney U latency results**, **storage mitigation**, or **ledger security logs**."
+        "Ask about **Bitcoin block capacity**, **Mann-Whitney U latency results**, **storage mitigation**, or **ledger security logs**."
     )
 
 
@@ -436,7 +465,23 @@ with st.sidebar:
     st.caption(f"Backend: `{backend.mldsa_signing_mode()}`")
 
     with st.expander("Research AI Assistant", expanded=False):
-        st.caption("Context-aware assistant linked to your live lab metrics.")
+        key_active = resolve_openai_key() is not None
+        st.caption(
+            f"Mode: **{'Live OpenAI LLM' if key_active else 'Built-in Telemetry Engine'}** · Reads your live ledger & benchmark metrics."
+        )
+        with st.expander("API Key Settings (Optional)", expanded=False):
+            st.caption("Paste an OpenAI key for this session, or save permanently in `.streamlit/secrets.toml`.")
+            entered_key = st.text_input(
+                "OpenAI API Key",
+                value=st.session_state.custom_openai_key,
+                type="password",
+                placeholder="sk-proj-...",
+                label_visibility="collapsed",
+            )
+            if entered_key != st.session_state.custom_openai_key:
+                st.session_state.custom_openai_key = entered_key
+                st.rerun()
+
         starter = st.selectbox(
             "Quick prompts",
             [
@@ -512,6 +557,11 @@ def show_crypto_methodology() -> None:
             width="stretch",
             hide_index=True,
         )
+        st.markdown(
+            "**How overhead is calculated:** For every transaction input, modeled authentication overhead equals "
+            "`input_count × (public_key_bytes + signature_bytes)`. Bitcoin block capacity assumes a `1,000,000 B` / "
+            "`4,000,000 WU` ceiling at `4 WU` per modeled byte."
+        )
 
 
 # ----------------------------------------------------------------- PAGE 1: Overview & Wallets
@@ -524,6 +574,11 @@ if page == "Overview":
             <p>Empirical evaluation of ECDSA (secp256k1) vs. NIST FIPS 204 (ML-DSA-44) across live transactions, storage, and Bitcoin mainnet workloads.</p>
           </div>
           <span class="mono-badge">{backend.mldsa_signing_mode()}</span>
+        </div>
+        <div class="eng-note">
+          <strong>What this workbench does:</strong> Traditional blockchains rely on ECDSA (<code>secp256k1</code>), which Shor's quantum algorithm can break.
+          This lab lets you provision classical and post-quantum (<code>ML-DSA-44</code>) wallets, execute real signed transfers into a SHA-256 SQLite ledger,
+          test forgery/replay defenses, and replay <strong>10,050 genuine Bitcoin mainnet transactions</strong> to measure storage and block-capacity trade-offs.
         </div>
         """,
         unsafe_allow_html=True,
@@ -541,7 +596,7 @@ if page == "Overview":
     with col_seed:
         with st.container(border=True):
             st.markdown("**Quick Sandbox Setup**")
-            st.caption("Provision Alice, Bob, and Charlie with initial balances to begin testing.")
+            st.caption("Generates three pre-funded accounts (Alice, Bob, Charlie) with dual ECDSA & ML-DSA-44 keypairs so you can immediately test transfers and attacks.")
             if st.button("Seed Sample Wallets", type="primary", width="stretch"):
                 with st.spinner("Generating keypairs..."):
                     backend.create_sample_wallets(state)
@@ -551,6 +606,7 @@ if page == "Overview":
     with col_create:
         with st.container(border=True):
             st.markdown("**Create Custom Wallet**")
+            st.caption("Generates a fresh keypair (`33 B` public key for ECDSA vs. `1,312 B` for ML-DSA-44) initialized at nonce `0` with `1,000` test credits.")
             w1, w2, w3 = st.columns([2, 2, 1])
             name = w1.text_input("Wallet identifier", placeholder="e.g. Majeed", label_visibility="collapsed")
             algorithm = w2.selectbox("Algorithm", backend.ALGORITHMS, label_visibility="collapsed")
@@ -583,6 +639,10 @@ elif page == "Send Credits & Dual-Sign":
           </div>
           <span class="mono-badge">4-Stage Fail-Fast Gate</span>
         </div>
+        <div class="eng-note">
+          <strong>How a transaction is sealed:</strong> Every transfer is serialized into deterministic UTF-8 JSON, signed with the sender's private key,
+          and verified across four gates (<strong>1. Signature Integrity → 2. Key Ownership → 3. Balance Check → 4. Monotonic Nonce</strong>) before being committed into a new SHA-256 block.
+        </div>
         """,
         unsafe_allow_html=True,
     )
@@ -600,6 +660,7 @@ elif page == "Send Credits & Dual-Sign":
         with left:
             with st.container(border=True):
                 st.markdown("**Transaction Builder**")
+                st.caption("Choose sender, recipient, credit amount, and signature scheme. Enable Dual-Sign Race to benchmark both algorithms simultaneously on the exact same payload.")
                 sender = st.selectbox(
                     "Sender",
                     names,
@@ -640,9 +701,10 @@ elif page == "Send Credits & Dual-Sign":
         with right:
             with st.container(border=True):
                 st.markdown("**Live Execution & Packet Telemetry**")
+                st.caption("Displays animated block propagation, signature byte footprint, and signing/verification latency for your latest transfer.")
                 result = st.session_state.last_result
                 if result is None:
-                    st.caption("Submit a transfer on the left to observe live cryptographic sealing.")
+                    st.info("Submit a transfer on the left to observe live cryptographic sealing.")
                 elif not result["ok"]:
                     st.error("Rejected: " + result["message"])
                 else:
@@ -704,6 +766,7 @@ elif page == "Send Credits & Dual-Sign":
             comparison = backend.dual_sign_comparison(payload)
 
             st.markdown("### Side-by-Side Payload Comparison (ECDSA vs. ML-DSA-44)")
+            st.caption("Notice the core trade-off: ML-DSA-44 signs and verifies faster in native C, but requires 35.5× more bytes per transaction.")
             c1, c2 = st.columns(2)
             for column, name in ((c1, "ECDSA"), (c2, "ML-DSA-44")):
                 with column:
@@ -743,6 +806,13 @@ elif page == "Ledger Explorer":
             <p>Inspect SQLite-persisted blocks and simulate cryptographic forgery, replay, spoofing, and storage tampering.</p>
           </div>
           <span class="mono-badge">SHA-256 Chain Integrity</span>
+        </div>
+        <div class="eng-note amber">
+          <strong>What each security test proves:</strong>
+          <strong>(1) Tamper Payload</strong> modifies the transfer amount after signing (caught by signature verification);
+          <strong>(2) Replay Nonce</strong> re-submits an already-confirmed transaction (caught by monotonic nonce tracking);
+          <strong>(3) Spoof Key</strong> signs with an attacker's key (caught by sender-to-public-key ownership binding);
+          <strong>(4) Corrupt SQLite Block</strong> alters historical disk data without updating hashes (caught by <em>Verify Full Chain Integrity</em>).
         </div>
         """,
         unsafe_allow_html=True,
@@ -819,12 +889,14 @@ elif page == "Ledger Explorer":
     ]
 
     st.markdown("### Confirmed Transaction Ledger")
+    st.caption("Every row below passed all four validation gates and is permanently linked inside a block.")
     if transactions:
         st.dataframe(pd.DataFrame(transactions), width="stretch", hide_index=True)
     else:
         st.caption("No confirmed transactions yet.")
 
     st.markdown("### Block Explorer")
+    st.caption("Expand any block to inspect its cryptographic `previous_hash` pointer and SHA-256 `block_hash`.")
     tampered_block = st.session_state.get("tampered_block")
     for block in reversed(chain):
         prefix = "⚠️ TAMPERED · " if tampered_block == block["index"] else ""
@@ -853,6 +925,11 @@ elif page == "View performance":
           </div>
           <span class="mono-badge">N ≥ 1,000 Protocol</span>
         </div>
+        <div class="eng-note">
+          <strong>Why we use non-parametric statistics:</strong> OS background tasks create right-tail latency spikes that distort averages.
+          We discard initial warm-up runs, measure nanosecond timings via <code>perf_counter_ns()</code>, and report <strong>Medians</strong>,
+          <strong>Interquartile Ranges (IQR)</strong>, <strong>95% Bootstrap Confidence Intervals</strong>, and two-sided <strong>Mann-Whitney U</strong> p-values.
+        </div>
         """,
         unsafe_allow_html=True,
     )
@@ -863,6 +940,7 @@ elif page == "View performance":
     with col_bench:
         with st.container(border=True):
             st.markdown("**Controlled Cryptographic Microbenchmark**")
+            st.caption("Times KeyGen, Sign, and Verify across N iterations and tests statistical significance (p < 0.05).")
             b1, b2, b3 = st.columns([1, 1, 1.2])
             n_iterations = b1.number_input("Measured Runs (N)", min_value=100, value=1000, step=100)
             warmup_runs = b2.number_input("Warm-up Runs", min_value=0, value=100, step=50)
@@ -898,7 +976,7 @@ elif page == "View performance":
     with col_store:
         with st.container(border=True):
             st.markdown("**SQLite Ledger File Growth**")
-            st.caption("Measures actual disk footprint across committed transaction batches.")
+            st.caption("Commits batches of real signed transactions into SQLite to measure actual on-disk database bloat.")
             if st.button("Measure SQLite Growth", width="stretch"):
                 with st.spinner("Persisting test chains to SQLite..."):
                     st.session_state.sqlite_growth = backend.measure_sqlite_growth()
@@ -973,6 +1051,10 @@ else:
           </div>
           <span class="mono-badge">153 Mainnet Blocks</span>
         </div>
+        <div class="eng-note amber">
+          <strong>Why multi-input mainnet data matters:</strong> Real Bitcoin transactions average <code>1.74</code> inputs per transaction, and every input requires its own signature and public key.
+          Replacing <code>105 B</code> ECDSA inputs with <code>3,732 B</code> ML-DSA-44 inputs inflates block sizes by over <strong>11×</strong>, slashing maximum transactions per 1 MB block from <strong>1,644</strong> down to <strong>144</strong>.
+        </div>
         """,
         unsafe_allow_html=True,
     )
@@ -1010,6 +1092,8 @@ else:
     c_ctrl, c_prev = st.columns([1, 1.2])
     with c_ctrl:
         with st.container(border=True):
+            st.markdown("**Workload Filter & Signer**")
+            st.caption("Select a specific Bitcoin block number to replay its transactions into your live ledger, or evaluate across batch sizes up to all 10,050 rows.")
             block_values = ["All blocks"] + sorted(int(v) for v in dataset["block_number"].unique())
             selected_block = st.selectbox("Filter by block_number", block_values)
             block_number = None if selected_block == "All blocks" else int(selected_block)
@@ -1026,6 +1110,7 @@ else:
 
     with c_prev:
         with st.container(border=True):
+            st.markdown("**Dataset Explorer**")
             search = st.text_input("Search tx hash or block number", placeholder="e.g. 823859")
             preview = dataset
             if search.strip():
@@ -1163,3 +1248,5 @@ else:
                 f"Replayed {replay['transaction_count']} tx from Bitcoin block #{block_number} into ledger block #{replay['block']['index']}."
             )
             st.rerun()
+EOF
+python -m pytest
