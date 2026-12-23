@@ -1,4 +1,3 @@
-cd /Users/majeed/Downloads/pq-blockchain-main-7 && cat << 'EOF' > app/main.py
 import sys
 from pathlib import Path
 
@@ -1248,5 +1247,3 @@ else:
                 f"Replayed {replay['transaction_count']} tx from Bitcoin block #{block_number} into ledger block #{replay['block']['index']}."
             )
             st.rerun()
-EOF
-python -m pytest
