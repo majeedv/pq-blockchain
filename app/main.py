@@ -224,6 +224,9 @@ elif page == "Send credits":
                 amount = st.number_input("Amount", min_value=1, value=25, step=1)
                 algorithms = list(state["wallets"][sender]["obj"].keys)
                 algorithm = st.radio("Signature algorithm", algorithms, horizontal=True)
+                compare_algorithms = st.toggle(
+                    "Compare ECDSA vs. ML-DSA-44 side-by-side on this payload"
+                )
                 if st.button("Sign and send", type="primary"):
                     try:
                         st.session_state.last_result = backend.send_transaction(
@@ -235,6 +238,33 @@ elif page == "Send credits":
                             "message": f"The transaction could not be signed or saved: {error}",
                         }
                     st.rerun()
+
+        if compare_algorithms:
+            canonical = {
+                "sender": sender,
+                "receiver": receiver,
+                "amount": amount,
+                "nonce": state["wallets"][sender]["obj"].nonce + 1,
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).timestamp(),
+                "algorithm": algorithm,
+            }
+            payload = json.dumps(
+                canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+            ).encode("utf-8")
+            comparison = backend.dual_sign_comparison(payload)
+            st.subheader("Dual-Sign Comparison")
+            c1, c2 = st.columns(2)
+            for column, name in ((c1, "ECDSA"), (c2, "ML-DSA-44")):
+                with column:
+                    st.markdown(f"**{name}**")
+                    values = comparison[name]
+                    st.metric("Public Key size", f"{values['Public key size']:,} B")
+                    st.metric("Signature size", f"{values['Signature size']:,} B")
+                    st.metric("Total auth overhead", f"{values['Total auth overhead']:,} B")
+                    st.metric("Sign latency", f"{values['Sign latency (ms)']:.3f} ms")
+                    st.metric("Verify latency", f"{values['Verify latency (ms)']:.3f} ms")
+                    st.caption(f"Hex preview: {values['Signature preview']}…")
+                    st.caption("Verified: " + ("Yes" if values["Verified"] else "No"))
 
         with right:
             with st.container(border=True):
@@ -311,12 +341,60 @@ elif page == "Ledger Explorer":
         else:
             st.success("All hashes and links are consistent.")
 
+    st.subheader("Security & Tamper Attack Simulator")
+    attack_names = list(state["wallets"])
+    if len(attack_names) >= 2:
+        attack_sender = st.selectbox("Attack sender", attack_names, key="attack_sender")
+        attack_receiver = st.selectbox(
+            "Attack receiver",
+            [name for name in attack_names if name != attack_sender],
+            key="attack_receiver",
+        )
+        attack_algorithm = st.selectbox(
+            "Attack algorithm",
+            list(state["wallets"][attack_sender]["obj"].keys),
+            key="attack_algorithm",
+        )
+        a1, a2 = st.columns(2)
+        with a1:
+            if st.button("Simulate Tampered Amount"):
+                result = backend.simulate_tampered_amount(
+                    state, attack_sender, attack_receiver, attack_algorithm
+                )
+                st.error(result["message"])
+            if st.button("Simulate Key Spoofing"):
+                result = backend.simulate_key_spoofing(
+                    state, attack_sender, attack_receiver, attack_algorithm
+                )
+                st.error(result["message"])
+        with a2:
+            if st.button("Simulate Nonce Replay"):
+                result = backend.simulate_nonce_replay(state)
+                st.error(result["message"])
+            if st.button("Corrupt SQLite Block Record"):
+                result = backend.corrupt_sqlite_block_record(state)
+                if result["ok"]:
+                    st.session_state["tampered_block"] = result["block_index"]
+                    st.warning(result["message"])
+                else:
+                    st.info(result["message"])
+        if st.button("Restore / Reset Demo Chain"):
+            result = backend.reset_demo_chain(state)
+            st.session_state.pop("tampered_block", None)
+            st.success(result["message"])
+            st.rerun()
+    else:
+        st.info("Create at least two wallets to run transaction attack simulations.")
+
     st.subheader("Blocks")
+    tampered_block = st.session_state.get("tampered_block")
     for block in reversed(chain):
         title = (
             f"Block #{block['index']}  |  {len(block['transactions'])} transaction(s)  "
             f"|  hash {block['hash'][:12]}…"
         )
+        if tampered_block == block["index"]:
+            title = "⚠️ TAMPERED " + title
         with st.expander(title):
             st.write(f"Time: {show_time(block['timestamp'])}")
             st.code(f"previous hash: {block['previous_hash']}\nhash:          {block['hash']}")
@@ -334,6 +412,53 @@ elif page == "View performance":
         "benchmark dataset. Ledger overhead estimates the hex-encoded public key and signature."
     )
     show_crypto_methodology()
+    st.subheader("Proposal-Compliant Statistical Microbenchmark")
+    n_iterations = st.number_input(
+        "Iterations (N)", min_value=1000, value=1000, step=100
+    )
+    warmup_runs = st.number_input(
+        "Warm-up runs", min_value=0, value=100, step=50
+    )
+    if st.button("Run statistical microbenchmark", type="primary"):
+        try:
+            st.session_state.microbenchmark = backend.run_statistical_microbenchmark(
+                int(n_iterations), int(warmup_runs)
+            )
+        except (RuntimeError, OSError, ValueError) as error:
+            st.error(f"Microbenchmark failed: {error}")
+    if "microbenchmark" in st.session_state:
+        micro_df = pd.DataFrame(st.session_state.microbenchmark)
+        st.dataframe(micro_df, width="stretch", hide_index=True)
+        micro_csv = micro_df.to_csv(index=False).encode("utf-8")
+        micro_json = micro_df.to_json(orient="records", indent=2).encode("utf-8")
+        c1, c2 = st.columns(2)
+        c1.download_button(
+            "Download Microbenchmark (CSV)", micro_csv,
+            file_name="statistical_microbenchmark.csv", mime="text/csv",
+        )
+        c2.download_button(
+            "Download Microbenchmark (JSON)", micro_json,
+            file_name="statistical_microbenchmark.json", mime="application/json",
+        )
+
+    st.subheader("SQLite database growth")
+    if st.button("Measure SQLite growth"):
+        st.session_state.sqlite_growth = backend.measure_sqlite_growth()
+    if "sqlite_growth" in st.session_state:
+        growth_df = st.session_state.sqlite_growth
+        st.dataframe(growth_df, width="stretch", hide_index=True)
+        st.plotly_chart(
+            px.line(
+                growth_df,
+                x="Committed transactions",
+                y="SQLite size (KB)",
+                color="Algorithm",
+                markers=True,
+                title="Actual SQLite file size growth",
+            ),
+            width="stretch",
+        )
+
     df = pd.DataFrame(backend.get_benchmark_results())
     if df.empty:
         st.warning("No benchmark results are available yet. Run the benchmark to populate the results.")
@@ -534,7 +659,8 @@ else:
     per_block_report = backend.bitcoin_per_block_comparison(benchmark["blocks"])
     json_report = json.dumps(report, indent=2, sort_keys=True).encode("utf-8")
     csv_report = per_block_report.to_csv(index=False).encode("utf-8")
-    download_json, download_csv = st.columns(2)
+    per_block_json = per_block_report.to_json(orient="records", indent=2).encode("utf-8")
+    download_json, download_csv, per_block_json_col = st.columns(3)
     with download_json:
         st.download_button(
             "Download Workload Summary (JSON)",
@@ -549,6 +675,14 @@ else:
             data=csv_report,
             file_name="bitcoin_per_block_comparison.csv",
             mime="text/csv",
+            use_container_width=True,
+        )
+    with per_block_json_col:
+        st.download_button(
+            "Download Per-Block Comparison (JSON)",
+            data=per_block_json,
+            file_name="bitcoin_per_block_comparison.json",
+            mime="application/json",
             use_container_width=True,
         )
 

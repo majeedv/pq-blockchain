@@ -225,9 +225,11 @@ def test_bitcoin_benchmark_page_renders_kpis_and_interactive_charts():
     assert download_labels == {
         "Download Workload Summary (JSON)",
         "Download Per-Block Comparison (CSV)",
+        "Download Per-Block Comparison (JSON)",
     }
     assert download_buttons["Download Workload Summary (JSON)"].endswith(".json")
     assert download_buttons["Download Per-Block Comparison (CSV)"].endswith(".csv")
+    assert download_buttons["Download Per-Block Comparison (JSON)"].endswith(".json")
 
     block_number = int(backend.load_bitcoin_dataset().iloc[0]["block_number"])
     next(

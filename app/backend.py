@@ -18,6 +18,8 @@ when available, otherwise the clearly labelled mock implementation in signer.py.
 
 import csv
 import json
+import random
+import sqlite3
 import statistics
 import sys
 import tempfile
@@ -313,6 +315,7 @@ def send_transaction(state: dict, sender: str, receiver: str, amount: int, algor
 
     _sync(sender_entry)
     _sync(receiver_entry)
+    state["last_valid_transaction"] = tx_obj
 
     return {
         "ok": True,
@@ -411,6 +414,116 @@ def replay_bitcoin_block(
     }
 
 
+def _reject_attack(state: dict, reason: str) -> dict:
+    state["rejected"] = state.get("rejected", 0) + 1
+    return {"ok": False, "message": reason}
+
+
+def simulate_tampered_amount(state: dict, sender: str, receiver: str, algorithm: str = "ECDSA") -> dict:
+    wallets = state["wallets"]
+    if sender not in wallets or receiver not in wallets:
+        return _reject_attack(state, "Unknown sender or receiver.")
+    sender_wallet = wallets[sender]["obj"]
+    if algorithm not in sender_wallet.keys:
+        return _reject_attack(state, f"{algorithm} is not enabled for {sender}.")
+
+    tx = Transaction(
+        sender, receiver, 25, sender_wallet.nonce + 1, time.time(),
+        algorithm, "", ""
+    )
+    try:
+        sender_wallet.sign_transaction(tx)
+        tx.amount = 26
+        ok, reason = process_transaction(
+            sender_wallet, wallets[receiver]["obj"], tx
+        )
+    except (ValueError, RuntimeError, OSError) as error:
+        return _reject_attack(state, str(error))
+    if ok:
+        return _reject_attack(state, "Attack unexpectedly passed signature verification.")
+    return _reject_attack(state, f"Signature verification gate rejected tampered amount: {reason}")
+
+
+def simulate_nonce_replay(state: dict) -> dict:
+    tx_obj = state.get("last_valid_transaction")
+    if tx_obj is None:
+        return _reject_attack(state, "No previously accepted transaction is available to replay.")
+    sender = state["wallets"].get(tx_obj.sender)
+    receiver = state["wallets"].get(tx_obj.receiver)
+    if sender is None or receiver is None:
+        return _reject_attack(state, "The replayed transaction's wallets are unavailable.")
+    ok, reason = process_transaction(sender["obj"], receiver["obj"], tx_obj)
+    if ok:
+        return _reject_attack(state, "Nonce replay unexpectedly passed validation.")
+    return _reject_attack(state, f"Nonce replay gate rejected: {reason}")
+
+
+def simulate_key_spoofing(state: dict, sender: str, receiver: str, algorithm: str = "ECDSA") -> dict:
+    wallets = state["wallets"]
+    if sender not in wallets or receiver not in wallets:
+        return _reject_attack(state, "Unknown sender or receiver.")
+    sender_wallet = wallets[sender]["obj"]
+    spoof_wallet = next(
+        (entry["obj"] for name, entry in wallets.items()
+         if name != sender and algorithm in entry["obj"].keys),
+        None,
+    )
+    if spoof_wallet is None:
+        return _reject_attack(state, f"No other wallet with {algorithm} keys is available.")
+    tx = Transaction(
+        sender, receiver, 25, sender_wallet.nonce + 1, time.time(),
+        algorithm, "", ""
+    )
+    signer = get_signer(algorithm)
+    spoof_private = spoof_wallet.keys[algorithm]["private_key"]
+    spoof_public = spoof_wallet.keys[algorithm]["public_key"]
+    tx.signature = signer.sign(spoof_private, tx.serialize()).hex()
+    tx.public_key = spoof_public.hex()
+    ok, reason = process_transaction(sender_wallet, wallets[receiver]["obj"], tx)
+    if ok:
+        return _reject_attack(state, "Key spoofing unexpectedly passed ownership validation.")
+    return _reject_attack(state, f"Ownership gate rejected spoofed key: {reason}")
+
+
+def corrupt_sqlite_block_record(state: dict) -> dict:
+    chain = state["blockchain"].chain
+    target = next((block for block in chain if block.index > 0 and block.transactions), None)
+    if target is None:
+        return {"ok": False, "message": "No transaction block is available to corrupt."}
+
+    with sqlite3.connect(state["storage"].db_path) as connection:
+        row = connection.execute(
+            "SELECT position, transaction_data FROM transactions WHERE block_index = ? ORDER BY position LIMIT 1",
+            (target.index,),
+        ).fetchone()
+        if row is None:
+            return {"ok": False, "message": "The target block has no stored transaction."}
+        position, transaction_json = row
+        transaction = json.loads(transaction_json)
+        transaction["amount"] = int(transaction.get("amount", 0)) + 1
+        connection.execute(
+            "UPDATE transactions SET transaction_data = ? WHERE block_index = ? AND position = ?",
+            (json.dumps(transaction, sort_keys=True, separators=(",", ":")), target.index, position),
+        )
+    return {
+        "ok": True,
+        "message": f"Corrupted stored transaction data in block #{target.index} without updating its block hash.",
+        "block_index": target.index,
+    }
+
+
+def reset_demo_chain(state: dict) -> dict:
+    with sqlite3.connect(state["storage"].db_path) as connection:
+        connection.execute("DELETE FROM transactions")
+        connection.execute("DELETE FROM blocks")
+    blockchain = Blockchain(storage=state["storage"])
+    state["blockchain"] = blockchain
+    state["chain"] = blockchain.chain
+    state["replayed_bitcoin_blocks"] = set()
+    state.pop("last_valid_transaction", None)
+    return {"ok": True, "message": "Demo chain restored and reset to a fresh genesis block."}
+
+
 def verify_chain(state: dict) -> list:
     """Returns a list of problems found. An empty list means the chain is intact."""
     problems = []
@@ -422,12 +535,144 @@ def verify_chain(state: dict) -> list:
             problems.append(f"Block #{block.index}: link to the previous block is broken.")
     if not problems and not state["blockchain"].is_chain_valid():
         problems.append("The chain failed Nikita's validation check.")
+    try:
+        stored_chain = state["storage"].load_chain()
+        for block in stored_chain:
+            if block.hash != calculate_block_hash(block.to_dict()):
+                problems.append(f"Block #{block.index}: SQLite transaction data was changed.")
+    except (OSError, sqlite3.Error, json.JSONDecodeError) as error:
+        problems.append(f"SQLite chain could not be read: {error}")
     return problems
 
 
 def storage_size_bytes(state: dict) -> int:
     """Size of the SQLite file, in bytes (one of the project's measurements)."""
     return state["storage"].get_database_size_bytes()
+
+
+def run_statistical_microbenchmark(n: int = 1000, warmup: int = 100) -> list:
+    n = max(1000, int(n))
+    warmup = max(0, int(warmup))
+    try:
+        from scipy.stats import mannwhitneyu
+    except ImportError as error:
+        raise RuntimeError("SciPy is required for the statistical microbenchmark.") from error
+
+    measurements = {}
+    for algorithm in ALGORITHMS:
+        signer = get_signer(algorithm)
+        public_key, private_key = signer.generate_keypair()
+        message = b"pq-blockchain canonical microbenchmark payload"
+
+        for _ in range(warmup):
+            signer.generate_keypair()
+            signer.sign(private_key, message)
+            signer.verify(public_key, message, signer.sign(private_key, message))
+
+        keygen = []
+        signing = []
+        verification = []
+        for _ in range(n):
+            start = time.perf_counter_ns()
+            pub, priv = signer.generate_keypair()
+            keygen.append(time.perf_counter_ns() - start)
+            start = time.perf_counter_ns()
+            signature = signer.sign(priv, message)
+            signing.append(time.perf_counter_ns() - start)
+            start = time.perf_counter_ns()
+            signer.verify(pub, message, signature)
+            verification.append(time.perf_counter_ns() - start)
+        measurements[algorithm] = {
+            "keygen": keygen,
+            "sign": signing,
+            "verify": verification,
+        }
+
+    def ci95(values):
+        medians = []
+        for _ in range(500):
+            sample = [random.choice(values) for _ in values]
+            medians.append(statistics.median(sample))
+        medians.sort()
+        return medians[int(0.025 * len(medians))], medians[int(0.975 * len(medians))]
+
+    rows = []
+    for operation in ("keygen", "sign", "verify"):
+        ecdsa_values = measurements["ECDSA"][operation]
+        mldsa_values = measurements["ML-DSA-44"][operation]
+        ecdsa_median = statistics.median(ecdsa_values)
+        mldsa_median = statistics.median(mldsa_values)
+        test = mannwhitneyu(ecdsa_values, mldsa_values, alternative="two-sided")
+        for algorithm, values in (("ECDSA", ecdsa_values), ("ML-DSA-44", mldsa_values)):
+            median_ns = statistics.median(values)
+            ordered = sorted(values)
+            q1 = statistics.median(ordered[:len(ordered) // 2])
+            q3 = statistics.median(ordered[(len(ordered) + 1) // 2:])
+            ci_low, ci_high = ci95(values)
+            overhead = ((median_ns - ecdsa_median) / ecdsa_median * 100) if algorithm == "ML-DSA-44" else 0.0
+            rows.append({
+                "Operation": operation,
+                "Algorithm": algorithm,
+                "Median (ms)": median_ns / 1_000_000,
+                "IQR (ms)": (q3 - q1) / 1_000_000,
+                "95% CI (ms)": f"{ci_low / 1_000_000:.3f}–{ci_high / 1_000_000:.3f}",
+                "Percentage Overhead": overhead,
+                "Mann-Whitney U": test.statistic,
+                "p-value": test.pvalue,
+            })
+    return rows
+
+
+def measure_sqlite_growth() -> pd.DataFrame:
+    rows = []
+    for algorithm in ALGORITHMS:
+        signer = get_signer(algorithm)
+        public_key, private_key = signer.generate_keypair()
+        signature = signer.sign(private_key, b"sqlite growth")
+        for tx_count in (10, 50, 100):
+            folder = tempfile.mkdtemp(prefix="pqgrowth_")
+            storage = BlockchainStorage(Path(folder) / "growth.db")
+            chain = Blockchain(storage=storage)
+            transactions = [{
+                "sender": f"wallet-{index}",
+                "receiver": "sink",
+                "amount": index,
+                "nonce": index,
+                "timestamp": time.time(),
+                "algorithm": algorithm,
+                "public_key": public_key.hex(),
+                "signature": signature.hex(),
+            } for index in range(1, tx_count + 1)]
+            chain.add_block(transactions)
+            rows.append({
+                "Algorithm": algorithm,
+                "Committed transactions": tx_count,
+                "SQLite size (KB)": storage.get_database_size_bytes() / 1024,
+            })
+    return pd.DataFrame(rows)
+
+
+def dual_sign_comparison(payload: bytes) -> dict:
+    comparison = {}
+    for algorithm in ALGORITHMS:
+        signer = get_signer(algorithm)
+        public_key, private_key = signer.generate_keypair()
+        start = time.perf_counter_ns()
+        signature = signer.sign(private_key, payload)
+        sign_ns = time.perf_counter_ns() - start
+        start = time.perf_counter_ns()
+        verified = signer.verify(public_key, payload, signature)
+        verify_ns = time.perf_counter_ns() - start
+        comparison[algorithm] = {
+            "Public key size": len(public_key),
+            "Signature size": len(signature),
+            "Total auth overhead": 103 if algorithm == "ECDSA" else 3732,
+            "Sign latency (ms)": sign_ns / 1_000_000,
+            "Verify latency (ms)": verify_ns / 1_000_000,
+            "Signature preview": signature.hex()[:32],
+            "Verified": verified,
+        }
+    return comparison
 
 
 # ------------------------------------------------------------- performance
