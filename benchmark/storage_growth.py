@@ -17,7 +17,12 @@ ALGORITHMS = ["ECDSA", "ML-DSA-44"]
 
 
 def create_sample_transactions(number, algorithm):
-    """Create placeholder transactions for storage testing."""
+    """Create realistically signed transactions for storage testing."""
+    from crypto.signer import get_signer
+    signer = get_signer(algorithm)
+    pk, sk = signer.generate_keypair()
+    sig = signer.sign(sk, b"storage-growth-benchmark-payload")
+    pk_hex, sig_hex = pk.hex(), sig.hex()
     return [
         {
             "sender": f"Sender_{i}",
@@ -26,8 +31,8 @@ def create_sample_transactions(number, algorithm):
             "nonce": 1,
             "timestamp": "storage-test",
             "algorithm": algorithm,
-            "public_key": "sample-public-key",
-            "signature": "sample-signature",
+            "public_key": pk_hex,
+            "signature": sig_hex,
         }
         for i in range(number)
     ]
