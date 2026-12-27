@@ -1291,15 +1291,3 @@ else:
                 f"Replayed {replay['transaction_count']} tx from Bitcoin block #{block_number} into ledger block #{replay['block']['index']}."
             )
             st.rerun()
-
-
-# ----------------------------------------------------------------- Footer
-st.markdown(
-    """
-    <div class="app-footer">
-      PQ Blockchain Lab &middot; ECDSA (secp256k1) vs. ML-DSA-44 (FIPS 204)<br>
-      Capstone 1, Group 67 &middot; Taylor's University
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
