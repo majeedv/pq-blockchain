@@ -5,10 +5,8 @@ ROOT = str(Path(__file__).resolve().parents[1])
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-"""
-Minimalist Post-Quantum Blockchain Lab (ECDSA vs. ML-DSA-44)
-Run from project root: python -m streamlit run app/main.py
-"""
+# Post-Quantum Blockchain Lab (ECDSA vs. ML-DSA-44)
+# Run from project root: python -m streamlit run app/main.py
 
 import datetime
 import json
@@ -22,7 +20,7 @@ import streamlit as st
 from app import backend
 
 st.set_page_config(
-    page_title="PQ-Bench // Post-Quantum Blockchain Lab",
+    page_title="PQ Blockchain Lab | ECDSA vs ML-DSA",
     layout="wide",
     initial_sidebar_state="expanded",
 )
@@ -39,7 +37,7 @@ st.markdown(
         --bg-elevated: #171B22;
         --border-subtle: #22262E;
         --text-primary: #F0F3F6;
-        --text-muted: #8B949E;
+        --text-muted: #C5CEDA;
         --ecdsa-blue: #3B82F6;
         --pqc-amber: #F59E0B;
         --ok-emerald: #10B981;
@@ -272,27 +270,61 @@ st.markdown(
         font-size: 0.84rem;
         line-height: 1.5;
     }
+    /* ---- Professional polish (display only) ---- */
+    .block-container { max-width: 1280px; padding-top: 2rem; padding-bottom: 3rem; }
+    h1, h2, h3, h4 { letter-spacing: -0.01em; font-weight: 600; }
+    h3 { font-size: 1.15rem !important; margin-top: 0.4rem; padding-bottom: 0.35rem;
+         border-bottom: 1px solid var(--border-subtle); }
+    [data-testid="stCaptionContainer"], .stCaption { color: var(--text-muted); line-height: 1.5; }
+    [data-testid="stSidebar"] h3 { border-bottom: none; font-size: 1.05rem !important; }
+    [data-testid="stSidebar"] [role="radiogroup"] label {
+        padding: 8px 10px; border-radius: 6px; width: 100%;
+    }
+    [data-testid="stSidebar"] [role="radiogroup"] label:hover { background-color: var(--bg-elevated); }
+    .stButton > button, .stDownloadButton > button {
+        border-radius: 6px; border: 1px solid var(--border-subtle);
+        background-color: var(--bg-elevated); font-weight: 500; transition: border-color .15s, background-color .15s;
+    }
+    .stButton > button:hover { border-color: var(--ecdsa-blue); }
+    .stButton > button[kind="primary"] { background-color: var(--ecdsa-blue); border-color: var(--ecdsa-blue); color: #fff; }
+    [data-testid="stDataFrame"], [data-testid="stExpander"] {
+        border: 1px solid var(--border-subtle); border-radius: 8px;
+    }
+    [data-testid="stMetric"] { box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+    .mode-note {
+        margin: 6px 0 10px; padding: 8px 10px; font-size: 0.78rem; line-height: 1.45;
+        color: var(--text-muted); background-color: var(--bg-elevated);
+        border: 1px solid var(--border-subtle); border-left: 3px solid var(--pqc-amber); border-radius: 6px;
+    }
+    .app-footer {
+        margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--border-subtle);
+        font-size: 0.78rem; color: var(--text-muted); text-align: center; line-height: 1.6;
+    }
+    /* ---- High-contrast text on the dark background ---- */
+    .stApp, .stApp p, .stApp li, .stApp label, .stApp span,
+    [data-testid="stMarkdownContainer"], [data-testid="stWidgetLabel"] p,
+    [data-testid="stSidebar"] label, [data-testid="stSidebar"] p, [data-testid="stSidebar"] span {
+        color: var(--text-primary);
+    }
+    h1, h2, h3, h4, h5, h6, [data-testid="stHeading"] { color: #FFFFFF !important; }
+    [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p,
+    .stCaption, .stCaption p, .lab-header p { color: var(--text-muted) !important; }
+    [data-testid="stSidebar"] [role="radiogroup"] label p { color: var(--text-primary) !important; font-weight: 500; }
+    .stButton > button:disabled { color: #AEB8C6 !important; opacity: 1; background-color: var(--bg-surface); }
+    .stButton > button p { color: inherit !important; }
+    .stButton > button[kind="primary"] p { color: #FFFFFF !important; }
+    [data-testid="stExpander"] summary p { color: var(--text-primary) !important; }
+    [data-testid="stAlert"] p, [data-testid="stAlert"] div { color: var(--text-primary) !important; }
+    code { color: #FDE68A; }
+    [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] * , .stCaption, .stCaption * {
+        opacity: 1 !important; color: var(--text-muted) !important;
+    }
+    [data-testid="stCaptionContainer"] code { color: #FDE68A !important; }
+    .mode-note, .mode-note strong { color: var(--text-primary); }
     </style>
     """,
     unsafe_allow_html=True,
 )
-
-# ----------------------------------------------------------------- Initial Boot Loader
-if "booted" not in st.session_state:
-    boot_placeholder = st.empty()
-    with boot_placeholder.container():
-        st.markdown("### PQ-Bench // Cryptographic Lab Initialization")
-        bar = st.progress(0, text="Loading secp256k1 & NIST FIPS 204 (ML-DSA-44) primitives...")
-        for pct, msg in [
-            (30, "Verifying canonical JSON serializer & SHA-256 hash chain..."),
-            (65, "Mounting SQLite ledger & 10,050-row Bitcoin mainnet dataset..."),
-            (100, "Environment ready."),
-        ]:
-            time.sleep(0.14)
-            bar.progress(pct, text=msg)
-        time.sleep(0.08)
-    boot_placeholder.empty()
-    st.session_state.booted = True
 
 # ----------------------------------------------------------------- Session State
 if "state" not in st.session_state:
@@ -447,8 +479,8 @@ PAGES = [
 ]
 
 with st.sidebar:
-    st.markdown("### `PQ-Bench` // FIPS 204")
-    st.caption("ECDSA (`secp256k1`) vs. `ML-DSA-44` Workbench")
+    st.markdown("### PQ Blockchain Lab")
+    st.caption("ECDSA (secp256k1) vs. ML-DSA-44 (FIPS 204)")
     st.divider()
 
     s1, s2 = st.columns(2)
@@ -461,7 +493,14 @@ with st.sidebar:
     st.divider()
     page = st.radio("Navigation", PAGES, label_visibility="collapsed")
     st.divider()
-    st.caption(f"Backend: `{backend.mldsa_signing_mode()}`")
+    _mode = backend.mldsa_signing_mode()
+    st.caption(f"Backend: `{_mode}`")
+    if "simulated" in _mode.lower():
+        st.markdown(
+            '<div class="mode-note">ML-DSA is running in <strong>simulated</strong> mode. '
+            'Its timings here are illustrative only. Use the Bitcoin benchmark page for measured results.</div>',
+            unsafe_allow_html=True,
+        )
 
     with st.expander("Research AI Assistant", expanded=False):
         key_active = resolve_openai_key() is not None
@@ -714,7 +753,7 @@ elif page == "Send Credits & Dual-Sign":
                         f"""
                         <div class="tx-flow-card">
                           <div class="tx-flow-nodes">
-                            <div class="tx-node">{tx['sender']}<br><span style="color:#8B949E;font-size:0.7rem;">-{tx['amount']} cr</span></div>
+                            <div class="tx-node">{tx['sender']}<br><span style="color:#C5CEDA;font-size:0.7rem;">-{tx['amount']} cr</span></div>
                             <div class="tx-track"><div class="{pkt_cls}"></div></div>
                             <div class="tx-node center">Block #{block_num}<br><span style="font-size:0.7rem;">{tx['algorithm']}</span></div>
                             <div class="tx-track"><div class="{pkt_cls}"></div></div>
@@ -1247,3 +1286,15 @@ else:
                 f"Replayed {replay['transaction_count']} tx from Bitcoin block #{block_number} into ledger block #{replay['block']['index']}."
             )
             st.rerun()
+
+
+# ----------------------------------------------------------------- Footer
+st.markdown(
+    """
+    <div class="app-footer">
+      PQ Blockchain Lab &middot; ECDSA (secp256k1) vs. ML-DSA-44 (FIPS 204)<br>
+      Capstone 1, Group 67 &middot; Taylor's University
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
