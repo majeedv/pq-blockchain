@@ -189,9 +189,10 @@ def test_replay_adds_signed_dataset_transactions_and_rejects_duplicates(tmp_path
 
 
 def test_bitcoin_benchmark_page_renders_kpis_and_interactive_charts():
+    from pathlib import Path
     from streamlit.testing.v1 import AppTest
 
-    app = AppTest.from_file("app/main.py", default_timeout=30).run()
+    app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app/main.py"), default_timeout=30).run()
     next(item for item in app.radio if item.label == "Navigation").set_value(
         "Real Bitcoin Dataset Benchmark (10k Tx)"
     ).run()

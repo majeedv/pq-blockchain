@@ -161,7 +161,7 @@ def benchmark_bitcoin_dataset(
         else:
             transactions = source.head(int(batch_size)).copy()
 
-    transactions.reset_index(drop=True, inplace=True)
+    transactions = transactions.reset_index(drop=True)
     transactions["baseline_bytes"] = transactions["raw_tx_bytes"]
     for algorithm, prefix in (("ECDSA", "ecdsa"), ("ML-DSA-44", "mldsa")):
         signature_bytes, public_key_bytes = SIGNATURE_SIZES[algorithm]

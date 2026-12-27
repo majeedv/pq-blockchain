@@ -630,27 +630,26 @@ def measure_sqlite_growth() -> pd.DataFrame:
         public_key, private_key = signer.generate_keypair()
         signature = signer.sign(private_key, b"sqlite growth")
         for tx_count in (10, 50, 100):
-            folder = tempfile.mkdtemp(prefix="pqgrowth_")
-            storage = BlockchainStorage(Path(folder) / "growth.db")
-            chain = Blockchain(storage=storage)
-            transactions = [{
-                "sender": f"wallet-{index}",
-                "receiver": "sink",
-                "amount": index,
-                "nonce": index,
-                "timestamp": time.time(),
-                "algorithm": algorithm,
-                "public_key": public_key.hex(),
-                "signature": signature.hex(),
-            } for index in range(1, tx_count + 1)]
-            chain.add_block(transactions)
-            rows.append({
-                "Algorithm": algorithm,
-                "Committed transactions": tx_count,
-                "SQLite size (KB)": storage.get_database_size_bytes() / 1024,
-            })
+            with tempfile.TemporaryDirectory(prefix="pqgrowth_") as folder:
+                storage = BlockchainStorage(Path(folder) / "growth.db")
+                chain = Blockchain(storage=storage)
+                transactions = [{
+                    "sender": f"wallet-{index}",
+                    "receiver": "sink",
+                    "amount": index,
+                    "nonce": index,
+                    "timestamp": time.time(),
+                    "algorithm": algorithm,
+                    "public_key": public_key.hex(),
+                    "signature": signature.hex(),
+                } for index in range(1, tx_count + 1)]
+                chain.add_block(transactions)
+                rows.append({
+                    "Algorithm": algorithm,
+                    "Committed transactions": tx_count,
+                    "SQLite size (KB)": storage.get_database_size_bytes() / 1024,
+                })
     return pd.DataFrame(rows)
-
 
 def dual_sign_comparison(payload: bytes) -> dict:
     comparison = {}
@@ -666,7 +665,7 @@ def dual_sign_comparison(payload: bytes) -> dict:
         comparison[algorithm] = {
             "Public key size": len(public_key),
             "Signature size": len(signature),
-            "Total auth overhead": 103 if algorithm == "ECDSA" else 3732,
+            "Total auth overhead": len(public_key) + len(signature),
             "Sign latency (ms)": sign_ns / 1_000_000,
             "Verify latency (ms)": verify_ns / 1_000_000,
             "Signature preview": signature.hex()[:32],

@@ -430,11 +430,16 @@ def generate_research_ai_reply(prompt: str) -> str:
     if any(k in q for k in ["mann", "whitney", "latency", "speed", "microbenchmark", "fast", "p-value"]):
         if micro_rows:
             lines = ["**Live Statistical Microbenchmark Summary:**"]
+            by_op = {}
             for r in micro_rows:
-                lines.append(
-                    f"- **{r['Operation']}:** ECDSA median `{r['ECDSA Median (ms)']} ms` vs. ML-DSA-44 `{r['ML-DSA-44 Median (ms)']} ms` "
-                    f"(`{r['Overhead / Speedup']}`, Mann-Whitney `p = {r['p-value']}`)."
-                )
+                by_op.setdefault(r["Operation"], {})[r["Algorithm"]] = r
+            for op, pair in by_op.items():
+                if "ECDSA" in pair and "ML-DSA-44" in pair:
+                    ec, ml = pair["ECDSA"], pair["ML-DSA-44"]
+                    lines.append(
+                        f"- **{op}:** ECDSA median `{ec['Median (ms)']:.3f} ms` vs. ML-DSA-44 `{ml['Median (ms)']:.3f} ms` "
+                        f"(`{ml['Percentage Overhead']:+.1f}%`, Mann-Whitney `p = {ml['p-value']:.3g}`)."
+                    )
             return "\n".join(lines)
         return (
             "In our native `liboqs` $N=1,000$ benchmarks on Apple Silicon, **ML-DSA-44 outperforms ECDSA (`secp256k1`) in CPU speed**: "
@@ -495,7 +500,7 @@ with st.sidebar:
     st.divider()
     _mode = backend.mldsa_signing_mode()
     st.caption(f"Backend: `{_mode}`")
-    if "simulated" in _mode.lower():
+    if any(k in _mode.lower() for k in ("simulated", "mock", "fallback")):
         st.markdown(
             '<div class="mode-note">ML-DSA is running in <strong>simulated</strong> mode. '
             'Its timings here are illustrative only. Use the Bitcoin benchmark page for measured results.</div>',
