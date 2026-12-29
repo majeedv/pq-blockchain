@@ -475,12 +475,14 @@ def generate_research_ai_reply(prompt: str) -> str:
 
 # ----------------------------------------------------------------- Sidebar Navigation & AI Drawer
 BITCOIN_BENCHMARK_PAGE = "Real Bitcoin Dataset Benchmark (10k Tx)"
+BENCHMARK_RESULTS_PAGE = "Benchmark Results"
 PAGES = [
     "Overview",
     "Send Credits & Dual-Sign",
     "Ledger Explorer",
     "View performance",
     BITCOIN_BENCHMARK_PAGE,
+    BENCHMARK_RESULTS_PAGE,
 ]
 
 with st.sidebar:
@@ -1084,6 +1086,449 @@ elif page == "View performance":
 
 
 # ----------------------------------------------------------------- PAGE 5: Bitcoin Mainnet Replay
+
+elif page == BENCHMARK_RESULTS_PAGE:
+    results_dir = Path(ROOT) / "data" / "bitcoin_full_dataset_benchmark_orin"
+
+    paired_path = results_dir / "paired_statistical_summary.csv"
+    stats_path = results_dir / "statistical_summary.csv"
+    storage_path = results_dir / "storage_growth.csv"
+    raw_path = results_dir / "raw_measurements.csv"
+
+    st.markdown(
+        """
+        <div class="lab-header">
+            <div>
+                <h1>Comparative Performance Analysis</h1>
+                <p>ECDSA (secp256k1) vs. ML-DSA-44 · Bitcoin Transaction Dataset</p>
+            </div>
+            <span class="mono-badge">10,050 Transactions</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    required_paths = [paired_path, stats_path, storage_path]
+    missing_files = [path.name for path in required_paths if not path.exists()]
+    if missing_files:
+        st.error("Missing benchmark result file(s): " + ", ".join(missing_files))
+        st.stop()
+
+    paired = pd.read_csv(paired_path)
+    stats = pd.read_csv(stats_path)
+    storage = pd.read_csv(storage_path)
+
+    # ---------------------------------------------------------
+    # BENCHMARK CONFIGURATION
+    # ---------------------------------------------------------
+
+    st.markdown("### Benchmark Configuration")
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Transactions Analyzed", "10,050")
+    c2.metric("Source Blocks", "153")
+    c3.metric("Signature Algorithms", "2")
+    c4.metric("Total Measurements", "202,530")
+
+    st.caption(
+        "Experimental protocol: five measured passes per algorithm, "
+        "preceded by 20 warm-up runs. Execution time was recorded using "
+        "Python's high-resolution perf_counter_ns() timer."
+    )
+
+    st.divider()
+
+    # ---------------------------------------------------------
+    # CRYPTOGRAPHIC PERFORMANCE SUMMARY
+    # ---------------------------------------------------------
+
+    st.markdown("### Cryptographic Operation Performance")
+
+    operation_names = {
+        "key_generation": "Key Generation",
+        "signing": "Signing",
+        "verification": "Verification",
+    }
+
+    for _, row in paired.iterrows():
+        operation = operation_names.get(
+            row["operation"], row["operation"].replace("_", " ").title()
+        )
+
+        with st.container(border=True):
+            st.markdown(f"**{operation}**")
+            a, b, c = st.columns(3)
+
+            a.metric(
+                "ECDSA Median",
+                f"{row['ecdsa_median_ns'] / 1_000_000:.4f} ms",
+            )
+            b.metric(
+                "ML-DSA-44 Median",
+                f"{row['mldsa44_median_ns'] / 1_000_000:.4f} ms",
+            )
+            c.metric(
+                "ECDSA / ML-DSA-44 Speedup",
+                f"{row['median_paired_speedup']:.2f}×",
+            )
+
+    st.caption(
+        "Speedup is calculated as ECDSA execution time divided by "
+        "ML-DSA-44 execution time. Values above 1.0× indicate lower "
+        "execution time for ML-DSA-44."
+    )
+
+    st.divider()
+
+    # ---------------------------------------------------------
+    # EXECUTION-TIME COMPARISON
+    # ---------------------------------------------------------
+
+    st.markdown("### Execution-Time Comparison by Algorithm")
+    st.caption(
+        "Median execution times are calculated from paired block-level "
+        "measurements across 153 source blocks. Lower values indicate "
+        "faster execution."
+    )
+
+    performance_data = []
+    for _, row in paired.iterrows():
+        operation = operation_names.get(
+            row["operation"], row["operation"].replace("_", " ").title()
+        )
+        performance_data.extend(
+            [
+                {
+                    "Operation": operation,
+                    "Algorithm": "ECDSA",
+                    "Median Time (ms)": row["ecdsa_median_ns"] / 1_000_000,
+                },
+                {
+                    "Operation": operation,
+                    "Algorithm": "ML-DSA-44",
+                    "Median Time (ms)": row["mldsa44_median_ns"] / 1_000_000,
+                },
+            ]
+        )
+
+    performance_df = pd.DataFrame(performance_data)
+    performance_chart = px.bar(
+        performance_df,
+        x="Operation",
+        y="Median Time (ms)",
+        color="Algorithm",
+        barmode="group",
+        text_auto=".4f",
+        color_discrete_map={
+            "ECDSA": "#3B82F6",
+            "ML-DSA-44": "#F59E0B",
+        },
+        title="Paired Median Execution Time by Operation",
+    )
+    performance_chart.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="Inter", color="#F0F3F6"),
+        legend_title_text="Signature Algorithm",
+        margin=dict(l=20, r=20, t=60, b=20),
+        height=430,
+    )
+    st.plotly_chart(performance_chart, width="stretch")
+
+    st.divider()
+
+    # ---------------------------------------------------------
+    # PAIRED STATISTICAL ANALYSIS
+    # ---------------------------------------------------------
+
+    st.markdown("### Paired Statistical Analysis")
+    st.caption(
+        "Paired block-level median comparisons across 153 source blocks. "
+        "95% confidence intervals use 10,000 bootstrap resamples. "
+        "Statistical significance was evaluated using the Wilcoxon "
+        "signed-rank test."
+    )
+
+    statistical_display = paired[
+        [
+            "operation",
+            "paired_block_count",
+            "median_paired_difference_ns",
+            "median_paired_speedup",
+            "speedup_95ci_lower",
+            "speedup_95ci_upper",
+            "wilcoxon_p_value",
+        ]
+    ].copy()
+
+    statistical_display["operation"] = statistical_display["operation"].map(
+        operation_names
+    )
+    statistical_display.columns = [
+        "Operation",
+        "Paired Blocks",
+        "Median Difference (ms)",
+        "Median Speedup",
+        "95% CI Lower",
+        "95% CI Upper",
+        "Wilcoxon p-value",
+    ]
+    statistical_display["Median Difference (ms)"] = (
+        statistical_display["Median Difference (ms)"] / 1_000_000
+    ).map(lambda value: f"{value:.4f} ms")
+    statistical_display["Median Speedup"] = statistical_display[
+        "Median Speedup"
+    ].map(lambda value: f"{value:.2f}×")
+    statistical_display["95% CI Lower"] = statistical_display[
+        "95% CI Lower"
+    ].map(lambda value: f"{value:.3f}×")
+    statistical_display["95% CI Upper"] = statistical_display[
+        "95% CI Upper"
+    ].map(lambda value: f"{value:.3f}×")
+    statistical_display["Wilcoxon p-value"] = statistical_display[
+        "Wilcoxon p-value"
+    ].map(lambda value: f"{value:.3e}")
+
+    st.dataframe(
+        statistical_display,
+        width="stretch",
+        hide_index=True,
+    )
+
+    st.divider()
+
+    # ---------------------------------------------------------
+    # PUBLIC KEY AND SIGNATURE SIZE COMPARISON
+    # ---------------------------------------------------------
+
+    st.markdown("### Public Key and Signature Size Comparison")
+    st.caption(
+        "Compares the average public key and digital signature sizes "
+        "for ECDSA and ML-DSA-44. Larger values indicate greater "
+        "cryptographic data-storage requirements."
+    )
+
+    size_data = []
+    for _, row in storage.iterrows():
+        size_data.extend(
+            [
+                {
+                    "Algorithm": row["algorithm"],
+                    "Component": "Public Key",
+                    "Size (bytes)": row["mean_public_key_bytes"],
+                },
+                {
+                    "Algorithm": row["algorithm"],
+                    "Component": "Digital Signature",
+                    "Size (bytes)": row["mean_signature_bytes"],
+                },
+            ]
+        )
+
+    size_df = pd.DataFrame(size_data)
+    size_chart = px.bar(
+        size_df,
+        x="Component",
+        y="Size (bytes)",
+        color="Algorithm",
+        barmode="group",
+        text_auto=".0f",
+        color_discrete_map={
+            "ECDSA": "#3B82F6",
+            "ML-DSA-44": "#F59E0B",
+        },
+        title="Average Public Key and Digital Signature Sizes (Bytes)",
+    )
+    size_chart.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="Inter", color="#F0F3F6"),
+        legend_title_text="Signature Algorithm",
+        height=400,
+        margin=dict(l=20, r=20, t=60, b=20),
+    )
+    st.plotly_chart(size_chart, width="stretch")
+
+    st.divider()
+
+    # ---------------------------------------------------------
+    # DATABASE STORAGE EVALUATION
+    # ---------------------------------------------------------
+
+    st.markdown("### Database Storage Evaluation")
+    st.caption(
+        "Compares the SQLite database files produced by the dataset-backed "
+        "storage experiment. File size includes database records and SQLite "
+        "storage overhead; it is not a measurement of Bitcoin mainnet growth."
+    )
+
+    storage_chart = px.bar(
+        storage,
+        x="algorithm",
+        y="database_size_mb",
+        color="algorithm",
+        text_auto=".2f",
+        color_discrete_map={
+            "ECDSA": "#3B82F6",
+            "ML-DSA-44": "#F59E0B",
+        },
+        labels={
+            "algorithm": "Signature Algorithm",
+            "database_size_mb": "Database Size (MiB)",
+        },
+        title="SQLite Database Size Comparison",
+    )
+    storage_chart.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="Inter", color="#F0F3F6"),
+        showlegend=False,
+        height=400,
+        margin=dict(l=20, r=20, t=60, b=20),
+    )
+    st.plotly_chart(storage_chart, width="stretch")
+
+    storage_display = storage[
+        [
+            "algorithm",
+            "transaction_count",
+            "database_size_mb",
+            "mean_signature_bytes",
+            "mean_public_key_bytes",
+            "chain_valid",
+        ]
+    ].copy()
+    storage_display.columns = [
+        "Algorithm",
+        "Transactions",
+        "Database Size (MiB)",
+        "Mean Signature (Bytes)",
+        "Mean Public Key (Bytes)",
+        "Chain Valid",
+    ]
+    st.dataframe(
+        storage_display,
+        width="stretch",
+        hide_index=True,
+    )
+
+    if len(storage) >= 2:
+        size_by_algorithm = storage.set_index("algorithm")["database_size_mb"]
+        if "ECDSA" in size_by_algorithm.index and "ML-DSA-44" in size_by_algorithm.index:
+            ecdsa_size = float(size_by_algorithm["ECDSA"])
+            mldsa_size = float(size_by_algorithm["ML-DSA-44"])
+            if ecdsa_size > 0:
+                st.metric(
+                    "ML-DSA-44 / ECDSA Database Size",
+                    f"{mldsa_size / ecdsa_size:.2f}×",
+                )
+
+    st.divider()
+
+    # ---------------------------------------------------------
+    
+    # ---------------------------------------------------------
+    # DETAILED RESULTS AND DOWNLOADS
+    # ---------------------------------------------------------
+
+    st.markdown("### Detailed Statistical Summary")
+
+    stats_display = stats.copy()
+
+    # Convert all execution-time values from nanoseconds to milliseconds
+    ns_columns = [
+        "mean_ns",
+        "median_ns",
+        "std_dev_ns",
+        "min_ns",
+        "max_ns",
+        "median_95ci_lower_ns",
+        "median_95ci_upper_ns",
+    ]
+
+    for column in ns_columns:
+        if column in stats_display.columns:
+            stats_display[column] = (
+                stats_display[column] / 1_000_000
+            ).round(4)
+
+    stats_display = stats_display.rename(columns={
+        "algorithm": "Algorithm",
+        "operation": "Operation",
+        "measurement_count": "Measurements",
+        "mean_ns": "Mean (ms)",
+        "median_ns": "Median (ms)",
+        "std_dev_ns": "Std. Dev. (ms)",
+        "min_ns": "Minimum (ms)",
+        "max_ns": "Maximum (ms)",
+        "median_95ci_lower_ns": "Median 95% CI Lower (ms)",
+        "median_95ci_upper_ns": "Median 95% CI Upper (ms)",
+        "mann_whitney_u": "Mann-Whitney U",
+        "p_value": "P-value",
+        "speedup_vs_ecdsa": "Speedup vs ECDSA",
+    })
+
+    if "P-value" in stats_display.columns:
+        stats_display["P-value"] = stats_display["P-value"].map(
+            lambda value: f"{float(value):.3e}"
+        )
+
+    if "Speedup vs ECDSA" in stats_display.columns:
+        stats_display["Speedup vs ECDSA"] = stats_display["Speedup vs ECDSA"].map(
+            lambda value: f"{float(value):.2f}×"
+        )
+
+    st.dataframe(
+        stats_display,
+        width="stretch",
+        hide_index=True,
+    )
+
+    st.divider()
+
+    # ---------------------------------------------------------
+    # DOWNLOAD BENCHMARK DATA
+    # ---------------------------------------------------------
+
+    st.markdown("### Download Benchmark Data")
+
+    raw_path = results_dir / "raw_measurements.csv"
+
+    d1, d2, d3 = st.columns(3)
+
+    d1.download_button(
+        "Download Paired Results",
+        data=paired.to_csv(index=False).encode("utf-8"),
+        file_name="paired_statistical_summary.csv",
+        mime="text/csv",
+        width="stretch",
+    )
+
+    d2.download_button(
+        "Download Statistical Summary",
+        data=stats.to_csv(index=False).encode("utf-8"),
+        file_name="statistical_summary.csv",
+        mime="text/csv",
+        width="stretch",
+    )
+
+    if raw_path.exists():
+        d3.download_button(
+            "Download Raw Measurements",
+            data=raw_path.read_bytes(),
+            file_name="raw_measurements.csv",
+            mime="text/csv",
+            width="stretch",
+        )
+
+    st.caption(
+        "Results represent this dataset-backed prototype workload and "
+        "the recorded test environment. They should not be interpreted "
+        "as universal performance guarantees or actual Bitcoin mainnet measurements."
+    )
 else:
     st.markdown(
         """
